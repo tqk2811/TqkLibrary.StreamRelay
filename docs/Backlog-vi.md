@@ -16,13 +16,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: luồng intra-refresh / GOP vô hạn, hoặc client cố ý không gửi keyframe, làm bộ nhớ mỗi session tăng không giới hạn (DoS). Sửa: giới hạn byte/packet, vượt thì bỏ GOP và đợi keyframe.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] `CompleteInput` của demuxer out-of-process là sync-over-async không timeout
-
-- **Vấn đề**: `SendCommandAsync(CmdSignalEof, ..., CancellationToken.None).GetAwaiter().GetResult()` chặn thread, chờ `_writeLock` và ghi pipe stdin không giới hạn.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/OutOfProcessFFmpegDemuxer.cs:118-127`, gọi từ `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:136`.
-- **Vì sao**: worker treo (stdin đầy, xem mục stderr) thì `finally` của pump kẹt, `HandleIngestAsync` kẹt ở `await pump` (`RelayConnectionHandler.cs:105`) nên demuxer không bao giờ dispose, slot worker không nhả. Nên có `CompleteInputAsync` với timeout, hoặc kill worker trước khi chờ.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Demuxer rò khi `AcceptWebSocketAsync` lỗi
 
 - **Vấn đề**: endpoint ingest tạo demuxer (spawn worker / giữ slot capacity) TRƯỚC khi upgrade WebSocket; nếu `AcceptWebSocketAsync` ném (client huỷ giữa chừng) thì không có `try/finally` dispose demuxer, vì chỉ `HandleIngestAsync` mới dispose.

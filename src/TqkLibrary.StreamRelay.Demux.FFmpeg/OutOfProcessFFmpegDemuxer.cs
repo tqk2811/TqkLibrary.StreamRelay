@@ -35,6 +35,8 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
         const int MaxFrameLength = 64 * 1024 * 1024;
         // [i32 streamIndex][u8 keyframe][i64 pts][i64 dts][i32 duration][i32 size]
         const int PacketHeaderLength = 4 + 1 + 8 + 8 + 4 + 4;
+        // How long CompleteInput waits for the EOF command to reach a worker before killing it.
+        static readonly TimeSpan CompleteInputTimeout = TimeSpan.FromSeconds(5);
 
         readonly WorkerHandle _worker;
         readonly Stream _toWorker;
@@ -135,11 +137,25 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
         {
             if (Volatile.Read(ref _disposed) != 0)
                 return;
+            // Bounded: a hung worker (stdin pipe full) must not block the caller (the ingest pump's finally)
+            // forever, or the demuxer is never disposed and the worker slot never released.
+            using var cts = new CancellationTokenSource(CompleteInputTimeout);
+            Task send = SendCommandAsync(CmdSignalEof, ReadOnlyMemory<byte>.Empty, cts.Token);
+            bool completed;
             try
             {
-                SendCommandAsync(CmdSignalEof, ReadOnlyMemory<byte>.Empty, CancellationToken.None).GetAwaiter().GetResult();
+                completed = send.Wait(CompleteInputTimeout);
             }
-            catch { /* worker may already be gone */ }
+            catch
+            {
+                return; // worker may already be gone
+            }
+            if (!completed)
+            {
+                // Pipe writes may ignore the token; killing the worker breaks the pipe and ends the stream.
+                _ = send.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                _worker.Dispose();
+            }
         }
 
         public async ValueTask<RelayPacket?> ReadPacketAsync(CancellationToken cancellationToken)
