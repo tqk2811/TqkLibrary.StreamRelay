@@ -237,7 +237,7 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             if (_broken)
                 return null;
             byte[] header = new byte[5];
-            if (!await ReadExactAsync(header, cancellationToken).ConfigureAwait(false))
+            if (!await ReadExactAsync(header, headerConsumed: false, cancellationToken).ConfigureAwait(false))
                 return null;
 
             byte type = header[0];
@@ -248,12 +248,12 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                 return null;
             }
             byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
-            if (len > 0 && !await ReadExactAsync(payload, cancellationToken).ConfigureAwait(false))
+            if (len > 0 && !await ReadExactAsync(payload, headerConsumed: true, cancellationToken).ConfigureAwait(false))
                 return null;
             return (type, payload);
         }
 
-        async Task<bool> ReadExactAsync(byte[] buffer, CancellationToken cancellationToken)
+        async Task<bool> ReadExactAsync(byte[] buffer, bool headerConsumed, CancellationToken cancellationToken)
         {
             int offset = 0;
             while (offset < buffer.Length)
@@ -262,6 +262,12 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                 try
                 {
                     read = await _fromWorker.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!headerConsumed && offset == 0)
+                {
+                    // Cancelled before any byte of this frame was consumed: the frame boundary is intact, so the
+                    // stream stays usable. Do not mark it broken; the caller just sees "no frame".
+                    return false;
                 }
                 catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
                 {
