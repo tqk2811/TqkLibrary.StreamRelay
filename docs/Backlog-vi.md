@@ -9,13 +9,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: luồng intra-refresh / GOP vô hạn, hoặc client cố ý không gửi keyframe, làm bộ nhớ mỗi session tăng không giới hạn (DoS). Sửa: giới hạn byte/packet, vượt thì bỏ GOP và đợi keyframe.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] Demuxer rò khi `AcceptWebSocketAsync` lỗi
-
-- **Vấn đề**: endpoint ingest tạo demuxer (spawn worker / giữ slot capacity) TRƯỚC khi upgrade WebSocket; nếu `AcceptWebSocketAsync` ném (client huỷ giữa chừng) thì không có `try/finally` dispose demuxer, vì chỉ `HandleIngestAsync` mới dispose.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.AspNetCore/Extensions/StreamRelayEndpointRouteBuilderExtensions.cs:39-46`.
-- **Vì sao**: mỗi lần rò là một process worker + một slot của giới hạn số worker, lâu dần ingest mới bị 503.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] `MapRelayView` ghi trong doc là trả 404 nhưng thực tế upgrade rồi đóng socket
 
 - **Vấn đề**: endpoint gọi `AcceptWebSocketAsync` trước, rồi mới `HandleViewAsync` tra registry; không có stream thì đóng socket với "no such stream", không phải HTTP 404 như doc comment.

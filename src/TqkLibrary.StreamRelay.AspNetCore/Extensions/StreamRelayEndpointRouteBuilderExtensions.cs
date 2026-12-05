@@ -42,7 +42,19 @@ namespace TqkLibrary.StreamRelay.AspNetCore.Extensions
                     return;
                 }
 
-                using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+                WebSocket socket;
+                try
+                {
+                    socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // HandleIngestAsync owns the demuxer only once called; without this the worker process
+                    // and its capacity slot would leak.
+                    await demuxer.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
+                using var _ = socket;
                 await handler.HandleIngestAsync(streamId, demuxer, socket, context.RequestAborted).ConfigureAwait(false);
             });
         }
