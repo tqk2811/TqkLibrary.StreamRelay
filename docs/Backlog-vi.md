@@ -2,13 +2,6 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
-### [Vừa] Sweep idle đua với viewer mới: dùng session đã dispose
-
-- **Vấn đề**: phần ingest đã sửa (2026-12-06: kiểm idle + `TryRemove` nay chạy dưới `_ingestLock`, `AcquireIngest` không còn nhận phải session sắp bị sweep, lease mới không bị xoá nhầm). Còn phía viewer: `TryGet` không đi qua `_ingestLock`, nên viewer có thể lấy được session ngay trước khi sweep `TryRemove` + dispose nó; truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` trong handler.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamRegistry.cs:97-101`, `:108-139`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:76`, `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:158`.
-- **Vì sao**: viewer vào đúng lúc sweep chạy thì handler chết với exception hoặc gắn vào session đã bị gỡ. Sửa: viewer attach (TryGet + AddSubscriber) dưới cùng khoá với sweep, hoặc sweep kiểm lại `SubscriberCount` sau khi gỡ và trả session lại map.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] GOP buffer không có trần
 
 - **Vấn đề**: `GopBuffer.Append` chỉ xả khi gặp keyframe video; không có giới hạn số packet/byte.

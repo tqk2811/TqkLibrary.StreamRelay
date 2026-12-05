@@ -41,6 +41,9 @@ namespace TqkLibrary.StreamRelay
         readonly object _writeLock = new object();
         readonly Dictionary<Guid, Subscriber> _subscribers = new Dictionary<Guid, Subscriber>();
         readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        // Captured up front: CancellationTokenSource.Token throws once the source is disposed, and a viewer
+        // can still look the session up (TryGet) right before an idle sweep disposes it.
+        readonly CancellationToken _sessionToken;
 
         MediaInit? _init;
         // Bumped (under _writeLock) each time a new ingest takes over this session; a demux loop only
@@ -54,6 +57,7 @@ namespace TqkLibrary.StreamRelay
         {
             StreamId = streamId;
             _options = (options ?? new RelaySessionOptions()).Normalized();
+            _sessionToken = _cts.Token;
             Touch();
         }
 
@@ -72,8 +76,8 @@ namespace TqkLibrary.StreamRelay
             get { lock (_subLock) return _subscribers.Count; }
         }
 
-        /// <summary>Token cancelled when the session is disposed; used to stop the demux loop.</summary>
-        public CancellationToken SessionToken => _cts.Token;
+        /// <summary>Token cancelled when the session is disposed; used to stop the demux loop. Safe to read after disposal.</summary>
+        public CancellationToken SessionToken => _sessionToken;
 
         /// <summary>UTC ticks of the last ingest/subscriber activity, for idle GC.</summary>
         public long LastActivityTicks => Interlocked.Read(ref _lastActivityTicks);
@@ -101,7 +105,7 @@ namespace TqkLibrary.StreamRelay
         {
             if (demuxer == null) throw new ArgumentNullException(nameof(demuxer));
 
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionToken);
             CancellationToken token = linked.Token;
 
             try

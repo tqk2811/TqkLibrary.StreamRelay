@@ -326,5 +326,20 @@ namespace TqkLibrary.StreamRelay.Test
             Assert.Equal(1, inits);
             Assert.Equal(new long[] { 1, 2 }, pts);
         }
+
+        [Fact]
+        public async Task DisposedSession_ViewerAttach_DoesNotThrow_AndCompletes()
+        {
+            // Regression: a viewer that looked the session up just before an idle sweep disposed it hit
+            // ObjectDisposedException reading SessionToken.
+            var session = new StreamSession(Guid.NewGuid());
+            await session.DisposeAsync();
+
+            StreamSession.Subscriber viewer = session.AddSubscriber(Guid.NewGuid());
+            CancellationToken token = session.SessionToken;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken.None, token);
+            Assert.True(linked.IsCancellationRequested);
+            Assert.True(viewer.Reader.Completion.IsCompleted);
+        }
     }
 }
