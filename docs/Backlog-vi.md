@@ -2,6 +2,13 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
+### [Vừa] `InProcessFFmpegDemuxer`: gọi native đua với `DisposeAsync` (use-after-free)
+
+- **Vấn đề**: `WriteAsync` (`Demux_PushBytes`), `CompleteInput`/huỷ open (`Demux_SignalEof`) và `OpenAsync` (`Demux_Open`) gọi native ngoài `_nativeLock`, chỉ kiểm `_disposed` trước khi gọi; `DisposeAsync` có thể `Demux_Free` ngay giữa lúc đó. Không thể đơn giản bọc chung `_nativeLock` vì `ReadPacketAsync` giữ khoá trong lúc native chặn chờ byte (sẽ deadlock với `PushBytes`). `DisposeAsync` cũng gọi `Demux_SignalEof` bên trong khoá, nên nếu một read đang chặn chờ byte mà chưa ai `CompleteInput` thì dispose kẹt.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/InProcessFFmpegDemuxer.cs:39-80`, `:123-137`.
+- **Vì sao**: `RelayConnectionHandler` hiện đợi pump và open xong rồi mới dispose nên chưa lộ, nhưng host tự dùng demuxer (dispose khi đang ghi/open) sẽ crash process. Hướng sửa: đếm tham chiếu số lời gọi native đang chạy (dispose: SignalEof trước, chờ đếm về 0 rồi mới Free), cần thiết kế cẩn thận.
+- **Ngày ghi**: 2026-12-06
+
 ### [Vừa] GOP buffer không có trần
 
 - **Vấn đề**: `GopBuffer.Append` chỉ xả khi gặp keyframe video; không có giới hạn số packet/byte.
