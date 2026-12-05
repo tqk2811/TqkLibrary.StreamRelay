@@ -30,6 +30,27 @@ namespace TqkLibrary.StreamRelay.Test
             return null;
         }
 
+        [Fact]
+        public void Acquire_WhenSpawnFails_ReleasesReservedSlot()
+        {
+            // Regression: a failed Process.Start kept the slot reserved forever, so the cap filled up.
+            string notExecutable = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+            File.WriteAllText(notExecutable, "not a program");
+            try
+            {
+                using var supervisor = new DemuxWorkerSupervisor(notExecutable, maxWorkers: 1, warmPoolSize: 0);
+                Assert.ThrowsAny<Exception>(() => supervisor.Acquire());
+                Assert.Equal(0, supervisor.ActiveCount);
+                // The single slot is still available: a second attempt fails on spawn again, not on capacity.
+                Exception second = Assert.ThrowsAny<Exception>(() => supervisor.Acquire());
+                Assert.IsNotType<DemuxCapacityExceededException>(second);
+            }
+            finally
+            {
+                File.Delete(notExecutable);
+            }
+        }
+
         [SkippableFact]
         public void Acquire_BeyondMaxWorkers_ThrowsCapacityExceeded()
         {

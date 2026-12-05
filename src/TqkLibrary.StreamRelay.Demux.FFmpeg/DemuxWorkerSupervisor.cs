@@ -72,7 +72,17 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                     $"Demux worker cap reached ({_maxWorkers}); rejecting ingest.");
             }
 
-            WorkerHandle handle = TakeWarmOrSpawn();
+            WorkerHandle handle;
+            try
+            {
+                handle = TakeWarmOrSpawn();
+            }
+            catch
+            {
+                // Spawn failed: give the reserved slot back, or it is lost until the host restarts.
+                Interlocked.Decrement(ref _activeCount);
+                throw;
+            }
             handle.OnDisposed = () =>
             {
                 Interlocked.Decrement(ref _activeCount);

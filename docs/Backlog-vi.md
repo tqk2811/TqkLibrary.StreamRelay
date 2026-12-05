@@ -9,13 +9,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: client mở ingest rồi gửi nhỏ giọt/không gửi giữ được demuxer (và slot worker) vô hạn, là kênh DoS; timeout không kết thúc ingest. Sửa: khi `openCts` hết giờ thì `CompleteInput`/kill worker và ném `TimeoutException`; không nuốt huỷ giữa frame (đánh dấu stream hỏng).
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] `DemuxWorkerSupervisor.Acquire` rò slot khi spawn worker lỗi
-
-- **Vấn đề**: `_activeCount` được tăng trước, rồi `TakeWarmOrSpawn()` có thể ném (`Process.Start` lỗi, `Win32Exception`, hết handle) mà không có `try/catch` giảm lại.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/DemuxWorkerSupervisor.cs:67-75`.
-- **Vì sao**: mỗi lần spawn lỗi mất vĩnh viễn một slot; vài lần lỗi tạm thời là ingest bị 503 mãi tới khi restart host. Sửa: bọc `TakeWarmOrSpawn` trong try/catch, `Interlocked.Decrement` rồi ném lại.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Sweep idle đua với viewer mới: dùng session đã dispose
 
 - **Vấn đề**: phần ingest đã sửa (2026-12-06: kiểm idle + `TryRemove` nay chạy dưới `_ingestLock`, `AcquireIngest` không còn nhận phải session sắp bị sweep, lease mới không bị xoá nhầm). Còn phía viewer: `TryGet` không đi qua `_ingestLock`, nên viewer có thể lấy được session ngay trước khi sweep `TryRemove` + dispose nó; truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` trong handler.
