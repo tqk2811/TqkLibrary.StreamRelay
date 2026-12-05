@@ -79,6 +79,20 @@ namespace TqkLibrary.StreamRelay
             }
         }
 
+        /// <summary>Drop the current GOP and init (a new ingest replaced the producer); waits for a new init + keyframe.</summary>
+        internal void Reset()
+        {
+            lock (_lock)
+            {
+                if (_disposed)
+                    return;
+                ReleaseAllLocked();
+                _init = null;
+                _videoStreamIndex = -1;
+                _epoch++;
+            }
+        }
+
         static int FindVideoIndex(MediaInit init)
         {
             for (int i = 0; i < init.Streams.Count; i++)

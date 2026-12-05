@@ -8,8 +8,9 @@ using TqkLibrary.StreamRelay.Models;
 namespace TqkLibrary.StreamRelay
 {
     /// <summary>
-    /// The set of live <see cref="StreamSession"/>s keyed by stream id. An ingest device creates (or claims)
-    /// a session via <see cref="GetOrCreateForIngest"/>; viewers attach via <see cref="TryGet"/>. A
+    /// The set of live <see cref="StreamSession"/>s keyed by stream id. An ingest device claims a session via
+    /// <see cref="AcquireIngest"/> (one active ingest per stream id: a newer one replaces the older one);
+    /// viewers attach via <see cref="TryGet"/>. A
     /// background sweep disposes sessions that have been ended (or idle with no ingest and no viewers) for
     /// longer than <see cref="RelaySessionOptions.IdleTimeout"/>.
     /// </summary>
@@ -18,7 +19,7 @@ namespace TqkLibrary.StreamRelay
         readonly ConcurrentDictionary<Guid, StreamSession> _sessions = new ConcurrentDictionary<Guid, StreamSession>();
         readonly RelaySessionOptions _options;
         readonly object _ingestLock = new object();
-        readonly HashSet<Guid> _activeIngests = new HashSet<Guid>();
+        readonly Dictionary<Guid, IngestLease> _activeIngests = new Dictionary<Guid, IngestLease>();
         int _disposed;
 
         public StreamRegistry(RelaySessionOptions? options = null)
@@ -33,25 +34,60 @@ namespace TqkLibrary.StreamRelay
         public IReadOnlyCollection<Guid> StreamIds => new List<Guid>(_sessions.Keys);
 
         /// <summary>
-        /// Get an existing session or create a fresh one for an ingest device claiming this stream id. Marks
-        /// the stream as having an active ingest (which keeps it alive regardless of viewer count).
+        /// Claim <paramref name="streamId"/> for an ingest connection. The returned lease is the only active
+        /// ingest for that id (keeping the session alive regardless of viewer count) until it is disposed or
+        /// superseded:
+        /// <list type="bullet">
+        /// <item>If another ingest is still active for the id, it is replaced: its lease token is cancelled,
+        /// its demux loop stops publishing, and the existing session and viewers are kept (viewers resync on
+        /// the new ingest's first keyframe). The old ingest finishing later does not end the session.</item>
+        /// <item>If the existing session has already ended, a fresh session replaces it.</item>
+        /// </list>
+        /// Dispose the lease when the ingest connection finishes.
         /// </summary>
-        public StreamSession GetOrCreateForIngest(Guid streamId)
+        public IngestLease AcquireIngest(Guid streamId)
         {
             ThrowIfDisposed();
-            StreamSession session = _sessions.GetOrAdd(streamId, id => new StreamSession(id, _options));
+            IngestLease? superseded = null;
+            StreamSession? endedSession = null;
+            IngestLease lease;
             lock (_ingestLock)
-                _activeIngests.Add(streamId);
-            return session;
+            {
+                while (true)
+                {
+                    StreamSession session = _sessions.GetOrAdd(streamId, id => new StreamSession(id, _options));
+                    long? generation = session.BeginIngest();
+                    if (generation == null)
+                    {
+                        // Ended (or disposed) session: replace it with a fresh one for the reconnecting device.
+                        if (_sessions.TryRemove(new KeyValuePair<Guid, StreamSession>(streamId, session)))
+                            endedSession = session;
+                        continue;
+                    }
+
+                    lease = new IngestLease(this, session, generation.Value);
+                    _activeIngests.TryGetValue(streamId, out superseded);
+                    _activeIngests[streamId] = lease;
+                    break;
+                }
+            }
+
+            superseded?.Cancel(); // outside the lock: cancellation callbacks run synchronously
+            if (endedSession != null)
+                _ = endedSession.DisposeAsync().AsTask();
+            return lease;
         }
 
-        /// <summary>Mark the ingest for a stream as finished (it no longer keeps the session alive).</summary>
-        public void ReleaseIngest(Guid streamId)
+        /// <summary>Called by <see cref="IngestLease.Dispose"/>: release the claim and end the session if still active.</summary>
+        internal void ReleaseIngest(IngestLease lease)
         {
             lock (_ingestLock)
-                _activeIngests.Remove(streamId);
-            if (_sessions.TryGetValue(streamId, out StreamSession? session))
-                session.MarkEnded();
+            {
+                if (!_activeIngests.TryGetValue(lease.StreamId, out IngestLease? current) || !ReferenceEquals(current, lease))
+                    return; // superseded: the newer ingest owns the session now
+                _activeIngests.Remove(lease.StreamId);
+            }
+            lease.Session.EndIngest(lease.Generation);
         }
 
         /// <summary>Look up the session for a viewer; returns false if no device is streaming this id.</summary>
@@ -64,7 +100,7 @@ namespace TqkLibrary.StreamRelay
         bool HasActiveIngest(Guid streamId)
         {
             lock (_ingestLock)
-                return _activeIngests.Contains(streamId);
+                return _activeIngests.ContainsKey(streamId);
         }
 
         /// <summary>
@@ -145,8 +181,15 @@ namespace TqkLibrary.StreamRelay
                     await session.DisposeAsync().ConfigureAwait(false);
             }
             _sessions.Clear();
+            IngestLease[] leases;
             lock (_ingestLock)
+            {
+                leases = new IngestLease[_activeIngests.Count];
+                _activeIngests.Values.CopyTo(leases, 0);
                 _activeIngests.Clear();
+            }
+            foreach (IngestLease lease in leases)
+                lease.Cancel();
         }
     }
 }

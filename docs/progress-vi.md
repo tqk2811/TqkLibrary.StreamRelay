@@ -47,7 +47,7 @@
 - `StreamRelayOptions.cs`: DemuxMode, `RelaySessionOptions Session`, whitelist `AllowedFormats` (mpegts/mp4/mov/matroska/webm/flv/h264/hevc), buffer size, open timeout.
 - `NotConfiguredStreamDemuxerFactory.cs`: factory mặc định fail-fast (M3 thay bằng FFmpeg thật qua thứ tự `TryAddSingleton`).
 - `RelayConnectionHandler.cs`: engine cho cả 2 vai.
-  - Ingest: `GetOrCreateForIngest` → tạo demuxer → pump WS bytes vào `demuxer.WriteAsync` trên 1 task + `RunDemuxLoopAsync` trên task khác; có open timeout; finally release ingest + close socket.
+  - Ingest: `AcquireIngest` (lease; ingest mới cùng id thay ingest cũ, session đã kết thúc thì tạo mới) → tạo demuxer → pump WS bytes vào `demuxer.WriteAsync` trên 1 task + `lease.RunDemuxLoopAsync` trên task khác; có open timeout; finally `lease.Dispose()` + close socket.
   - View: `TryGet` (404 nếu không có stream) → `AddSubscriber` → 1 send loop `WriteToSinkAsync` → `WebSocketPacketSink`; watch socket close để teardown; finally `RemoveSubscriber`.
 - `Extensions/StreamRelayServiceCollectionExtensions.cs`: `AddStreamRelay(o => ...)` đăng ký options + singleton `StreamRegistry` (lấy `RelaySessionOptions` từ options) + handler + factory placeholder.
 - `Extensions/StreamRelayEndpointRouteBuilderExtensions.cs`: `MapRelayIngest("/relay/ingest/{streamId:guid}")` (check `?format=` whitelist → 415 nếu sai), `MapRelayView("/relay/view/{streamId:guid}")`.

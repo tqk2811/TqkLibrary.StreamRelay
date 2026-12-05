@@ -2,12 +2,12 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
-### [Cao] Hai ingest cùng `streamId` chạy chung một session, và session đã kết thúc không dùng lại được
+### [Vừa] Viewer được prime bằng GOP không bắt đầu bằng keyframe
 
-- **Vấn đề**: `GetOrCreateForIngest` không từ chối ingest thứ hai đang hoạt động; `_activeIngests` là `HashSet` nên ingest nào kết thúc trước cũng xoá cờ và gọi `MarkEnded()` trong khi ingest kia vẫn chạy. Ngược lại, thiết bị kết nối lại với cùng id sau khi ingest cũ kết thúc thì nhận lại session đã `_ended = true` (không bao giờ reset), nên viewer mới vào bị `TryComplete` ngay ở `AddSubscriber`.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamRegistry.cs:39-55`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:269-270`, `:353-365`.
-- **Vì sao**: hai vòng demux cùng `Publish` vào một session trộn hai luồng video và làm trầm trọng race ở mục trên; endpoint ingest không có xác thực mặc định nên ai biết GUID cũng chen được luồng. Reconnect thì viewer xem không được cho tới khi sweep idle xoá session.
-- **Ngày ghi**: 2026-11-30
+- **Vấn đề**: `GopBuffer.Append` thêm cả packet không phải keyframe khi GOP chưa có keyframe nào (đầu luồng, hoặc ngay sau khi ingest mới thay ingest cũ). `TryPrime` chỉ trả false khi chưa có init, nên viewer vào lúc đó (`AddSubscriber`) được đánh dấu `Primed` với init + toàn delta frame, rồi nhận live tiếp mà không chờ keyframe.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/GopBuffer.cs:43-59`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:306-309`.
+- **Vì sao**: decoder phía viewer nhận delta không có keyframe tham chiếu, hiện hình hỏng/xanh cho tới keyframe kế. Sửa: `Append` bỏ packet khi GOP chưa có keyframe video, hoặc `TryPrime` trả false khi snapshot rỗng/không mở đầu bằng keyframe.
+- **Ngày ghi**: 2026-12-06
 
 ### [Vừa] `OpenTimeout` không có hiệu lực ở cả hai demuxer
 
@@ -25,9 +25,9 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
 ### [Vừa] Sweep idle đua với ingest/viewer mới: dùng session đã dispose
 
-- **Vấn đề**: `SweepIdleAsync` kiểm `HasActiveIngest` + `SubscriberCount` rồi mới `TryRemove`, không giữ khoá xuyên suốt. Giữa hai bước, `GetOrCreateForIngest` có thể trả đúng session đó (và thêm cờ ingest, rồi sweep `Remove` mất cờ), hoặc viewer `TryGet` được nó; sau đó session bị dispose. Truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` ngay trong handler.
+- **Vấn đề**: `SweepIdleAsync` kiểm `HasActiveIngest` + `SubscriberCount` rồi mới `TryRemove`, không giữ khoá xuyên suốt. Giữa hai bước, `AcquireIngest` có thể trả đúng session đó (và thêm cờ ingest, rồi sweep `Remove` mất cờ), hoặc viewer `TryGet` được nó; sau đó session bị dispose. Truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` ngay trong handler.
 - **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamRegistry.cs:39-45`, `:86-98`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:67`, `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:76`, `:157`.
-- **Vì sao**: thiết bị kết nối lại đúng lúc sweep chạy thì ingest chết với exception, hoặc đẩy vào session đã bị gỡ khỏi registry (viewer không tìm thấy). Sửa: thực hiện kiểm idle + remove dưới `_ingestLock` và để `GetOrCreateForIngest` tạo session mới nếu session lấy được đã dispose.
+- **Vì sao**: thiết bị kết nối lại đúng lúc sweep chạy thì ingest chết với exception, hoặc đẩy vào session đã bị gỡ khỏi registry (viewer không tìm thấy). Sửa: thực hiện kiểm idle + remove dưới `_ingestLock` (`AcquireIngest` đã tự thay session đã kết thúc/dispose bằng session mới, nhưng sweep vẫn có thể dispose session ngay sau khi `AcquireIngest` trả về).
 - **Ngày ghi**: 2026-11-30
 
 ### [Vừa] GOP buffer không có trần

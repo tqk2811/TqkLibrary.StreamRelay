@@ -43,6 +43,9 @@ namespace TqkLibrary.StreamRelay
         readonly CancellationTokenSource _cts = new CancellationTokenSource();
 
         MediaInit? _init;
+        // Bumped (under _writeLock) each time a new ingest takes over this session; a demux loop only
+        // publishes / ends the session while its generation is current.
+        long _ingestGeneration;
         volatile bool _ended;
         long _lastActivityTicks;
         int _disposed;
@@ -86,7 +89,15 @@ namespace TqkLibrary.StreamRelay
         /// open (its <see cref="IStreamDemuxer.Init"/> populated) and have bytes flowing in on another task;
         /// this method does not own writing bytes into the demuxer — the ingest connection does.
         /// </summary>
-        public async Task RunDemuxLoopAsync(IStreamDemuxer demuxer, CancellationToken cancellationToken)
+        /// <remarks>
+        /// Bound to the ingest generation current at call time. When ingest goes through
+        /// <see cref="StreamRegistry.AcquireIngest"/>, prefer <see cref="IngestLease.RunDemuxLoopAsync"/>, which
+        /// is bound to the lease's own generation.
+        /// </remarks>
+        public Task RunDemuxLoopAsync(IStreamDemuxer demuxer, CancellationToken cancellationToken)
+            => RunDemuxLoopCoreAsync(demuxer, Interlocked.Read(ref _ingestGeneration), cancellationToken);
+
+        internal async Task RunDemuxLoopCoreAsync(IStreamDemuxer demuxer, long generation, CancellationToken cancellationToken)
         {
             if (demuxer == null) throw new ArgumentNullException(nameof(demuxer));
 
@@ -95,8 +106,8 @@ namespace TqkLibrary.StreamRelay
 
             try
             {
-                if (demuxer.Init != null)
-                    SetInit(demuxer.Init);
+                if (demuxer.Init != null && !TrySetInit(demuxer.Init, generation))
+                    return;
 
                 while (!token.IsCancellationRequested)
                 {
@@ -104,17 +115,89 @@ namespace TqkLibrary.StreamRelay
                     if (packet == null)
                         break; // end of stream
 
-                    if (_init == null && demuxer.Init != null)
-                        SetInit(demuxer.Init);
-
-                    Publish(packet);
+                    bool published;
+                    lock (_writeLock)
+                    {
+                        published = generation == _ingestGeneration;
+                        if (published)
+                        {
+                            if (_init == null && demuxer.Init != null)
+                                SetInitLocked(demuxer.Init);
+                            PublishLocked(packet);
+                        }
+                    }
                     packet.Release(); // release the ref returned by the demuxer
+                    if (!published)
+                        break; // superseded by a newer ingest
                     Touch();
                 }
             }
             finally
             {
-                MarkEnded();
+                // A superseded loop must not end the session the newer ingest is now feeding.
+                lock (_writeLock)
+                {
+                    if (generation == _ingestGeneration)
+                        MarkEnded();
+                }
+            }
+        }
+
+        /// <summary>True if <paramref name="generation"/> is the ingest currently allowed to publish.</summary>
+        internal bool IsCurrentIngest(long generation) => Interlocked.Read(ref _ingestGeneration) == generation;
+
+        /// <summary>
+        /// Hand the session to a new ingest: later publishes from older generations are ignored, the GOP and
+        /// init of the previous producer are dropped, and every viewer resyncs from the new ingest's first
+        /// keyframe. Returns the new generation. Returns null if the session already ended.
+        /// </summary>
+        internal long? BeginIngest()
+        {
+            lock (_writeLock)
+            {
+                if (_ended)
+                    return null;
+                long generation = Interlocked.Increment(ref _ingestGeneration);
+                if (generation > 1)
+                {
+                    // Replacing a live ingest: the old stream's GOP/init must not be mixed with the new one.
+                    _init = null;
+                    _gop.Reset();
+                    Subscriber[] subs;
+                    lock (_subLock)
+                    {
+                        subs = new Subscriber[_subscribers.Count];
+                        _subscribers.Values.CopyTo(subs, 0);
+                    }
+                    foreach (Subscriber sub in subs)
+                    {
+                        sub.Primed = false;
+                        sub.NeedsResync = true;
+                    }
+                }
+                Touch();
+                return generation;
+            }
+        }
+
+        /// <summary>End the session on behalf of an ingest, only if that ingest is still the current one.</summary>
+        internal void EndIngest(long generation)
+        {
+            lock (_writeLock)
+            {
+                if (generation == _ingestGeneration)
+                    MarkEnded();
+            }
+        }
+
+        bool TrySetInit(MediaInit init, long generation)
+        {
+            lock (_writeLock)
+            {
+                if (generation != _ingestGeneration)
+                    return false;
+                SetInitLocked(init);
+                return true;
             }
         }
 
@@ -123,10 +206,13 @@ namespace TqkLibrary.StreamRelay
         {
             if (init == null) throw new ArgumentNullException(nameof(init));
             lock (_writeLock)
-            {
-                _init = init;
-                _gop.SetInit(init);
-            }
+                SetInitLocked(init);
+        }
+
+        void SetInitLocked(MediaInit init)
+        {
+            _init = init;
+            _gop.SetInit(init);
             Touch();
         }
 

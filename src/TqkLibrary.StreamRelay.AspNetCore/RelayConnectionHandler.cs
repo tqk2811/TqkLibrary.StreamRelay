@@ -71,9 +71,12 @@ namespace TqkLibrary.StreamRelay.AspNetCore
         /// </summary>
         public async Task HandleIngestAsync(Guid streamId, IStreamDemuxer demuxer, WebSocket socket, CancellationToken cancellationToken)
         {
-            StreamSession session = _registry.GetOrCreateForIngest(streamId);
+            // A newer ingest for the same id supersedes this one: lease.Token is cancelled and this
+            // connection winds down without ending the session the new ingest now feeds.
+            using IngestLease lease = _registry.AcquireIngest(streamId);
+            StreamSession session = lease.Session;
 
-            using var connCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.SessionToken);
+            using var connCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.SessionToken, lease.Token);
             CancellationToken token = connCts.Token;
 
             // Pump socket -> demuxer on this task; the demux loop pulls packets on another.
@@ -86,10 +89,8 @@ namespace TqkLibrary.StreamRelay.AspNetCore
                     openCts.CancelAfter(_options.OpenTimeout);
                     await demuxer.OpenAsync(openCts.Token).ConfigureAwait(false);
                 }
-                if (demuxer.Init != null)
-                    session.SetInit(demuxer.Init);
-
-                await session.RunDemuxLoopAsync(demuxer, token).ConfigureAwait(false);
+                // The demux loop applies demuxer.Init itself, guarded by the lease generation.
+                await lease.RunDemuxLoopAsync(demuxer, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -104,7 +105,7 @@ namespace TqkLibrary.StreamRelay.AspNetCore
                 try { connCts.Cancel(); } catch { /* ignore */ }
                 try { await pump.ConfigureAwait(false); } catch { /* ignore */ }
                 await demuxer.DisposeAsync().ConfigureAwait(false);
-                _registry.ReleaseIngest(streamId);
+                lease.Dispose(); // ends the session only if this ingest was not superseded
                 await CloseQuietlyAsync(socket).ConfigureAwait(false);
             }
         }
