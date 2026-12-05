@@ -22,3 +22,17 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamSession.Subscriber.cs:45`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:291`.
 - **Vì sao**: ngưỡng drop nên phản ánh client chậm kéo dài, không phải tổng số lần trượt trong cả đời kết nối. Sửa: đếm theo cửa sổ thời gian (vd reset khi đã theo kịp liên tục N GOP/giây) hoặc giảm dần.
 - **Ngày ghi**: 2026-12-06
+
+### [Thấp] Endpoint ingest: demuxer rò khi `HandleIngestAsync` ném trước khối `try`
+
+- **Vấn đề**: endpoint chỉ bọc `AcceptWebSocketAsync` để dispose demuxer khi accept lỗi; sau đó giao demuxer cho `HandleIngestAsync`. Nếu `HandleIngestAsync` ném trước khi vào khối `try` của nó (vd `AcquireIngest` khi registry đã dispose) thì không ai dispose demuxer, worker process bị rò.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.AspNetCore/Extensions/StreamRelayEndpointRouteBuilderExtensions.cs:45-58`.
+- **Vì sao**: chỉ lộ khi host tắt trùng lúc có kết nối ingest mới. Sửa: bọc cả lời gọi `HandleIngestAsync` (hoặc đưa `AcquireIngest` vào trong `try` của handler) để dispose demuxer khi ném trước điểm nhận quyền sở hữu.
+- **Ngày ghi**: 2026-12-06
+
+### [Thấp] `DemuxWorkerSupervisor.Spawn` (`CreateStandalone`): process mồ côi khi `BeginErrorReadLine` ném
+
+- **Vấn đề**: sau `process.Start()` thành công, `ErrorDataReceived +=` / `BeginErrorReadLine()` có thể ném; lúc đó chưa có `WorkerHandle` nào sở hữu process nên worker đã chạy không bị kill/dispose.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/DemuxWorkerSupervisor.cs:122-138`.
+- **Vì sao**: hiếm gặp nhưng làm rò process FFmpeg worker. Sửa: bọc từ sau `Start()` tới lúc tạo `WorkerHandle` trong try/catch, lỗi thì `Kill`/`Dispose` process rồi ném lại.
+- **Ngày ghi**: 2026-12-06
