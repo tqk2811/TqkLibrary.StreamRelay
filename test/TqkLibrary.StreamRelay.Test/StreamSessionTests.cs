@@ -280,5 +280,25 @@ namespace TqkLibrary.StreamRelay.Test
             Assert.Equal(new long[] { 10, 11 }, Drain(joiner, out _));
             Assert.Equal(1, session.SubscriberCount); // not dropped as slow
         }
+
+        [Fact]
+        public async Task BeginIngest_ReplacingIngest_FlushesViewerQueues()
+        {
+            // Regression: packets of the replaced ingest stayed queued, so a viewer still received the old
+            // stream's tail before the new ingest's init.
+            await using var session = new StreamSession(Guid.NewGuid());
+            Assert.NotNull(session.BeginIngest());
+            session.SetInit(TestPacketFactory.VideoInit());
+            StreamSession.Subscriber viewer = session.AddSubscriber(Guid.NewGuid());
+
+            RelayPacket old = TestPacketFactory.Packet(0, true, 0);
+            session.Publish(old);
+            old.Release(); // caller's ref
+            Assert.True(viewer.Reader.Count > 0);
+
+            Assert.NotNull(session.BeginIngest()); // a new device takes over
+            Assert.Equal(0, viewer.Reader.Count);
+            Assert.True(Fakes.RefCountAssert.IsFullyReleased(old.Payload)); // GOP + viewer refs released
+        }
     }
 }

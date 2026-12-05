@@ -148,7 +148,7 @@ namespace TqkLibrary.StreamRelay
 
         /// <summary>
         /// Hand the session to a new ingest: later publishes from older generations are ignored, the GOP and
-        /// init of the previous producer are dropped, and every viewer resyncs from the new ingest's first
+        /// init of the previous producer are dropped, every viewer's queue is flushed, and every viewer resyncs from the new ingest's first
         /// keyframe. Returns the new generation. Returns null if the session already ended.
         /// </summary>
         internal long? BeginIngest()
@@ -171,6 +171,8 @@ namespace TqkLibrary.StreamRelay
                     }
                     foreach (Subscriber sub in subs)
                     {
+                        // Drop the old ingest's tail so the viewer does not play it before the new init.
+                        FlushChannel(sub);
                         sub.Primed = false;
                         sub.NeedsResync = true;
                     }
