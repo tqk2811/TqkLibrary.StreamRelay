@@ -2,13 +2,6 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
-### [Cao] Channel của subscriber khai `SingleReader`/`SingleWriter` nhưng bị đọc/ghi từ nhiều thread
-
-- **Vấn đề**: channel tạo với `SingleReader = true, SingleWriter = true`. Nhưng ghi xảy ra cả ở thread demux (`Publish` → `EnqueueLive`/`TryPrime`) lẫn thread gọi `AddSubscriber` (`TryPrime` ngay sau khi thêm vào dictionary, lúc `Publish` có thể đang chạy với cùng subscriber). Đọc xảy ra ở `WriteToSinkAsync` (thread viewer) đồng thời với `FlushChannel` từ thread demux (`EnqueueLive`, `TryPrime`) và từ `RemoveSubscriber`/`DisposeAsync`. Cờ `Primed`/`NeedsResync` cũng bị ghi từ hai thread không khoá.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:242-267`, `:157-161`, `:170-188`, `:224-231`, `:276-289`.
-- **Vì sao**: bản channel tối ưu single-reader/single-writer không an toàn khi dùng đồng thời; có thể mất/nhân đôi message, dẫn tới `RefCountedBuffer.Release()` hai lần (trả mảng về `ArrayPool` khi viewer khác còn đọc → gửi dữ liệu hỏng) hoặc rò buffer; AddSubscriber đua với Publish còn có thể đẩy init + GOP hai lần. Cần bỏ hai cờ Single* hoặc đưa mọi thao tác lên một thread/khoá theo subscriber.
-- **Ngày ghi**: 2026-11-30
-
 ### [Cao] Hai ingest cùng `streamId` chạy chung một session, và session đã kết thúc không dùng lại được
 
 - **Vấn đề**: `GetOrCreateForIngest` không từ chối ingest thứ hai đang hoạt động; `_activeIngests` là `HashSet` nên ingest nào kết thúc trước cũng xoá cờ và gọi `MarkEnded()` trong khi ingest kia vẫn chạy. Ngược lại, thiết bị kết nối lại với cùng id sau khi ingest cũ kết thúc thì nhận lại session đã `_ended = true` (không bao giờ reset), nên viewer mới vào bị `TryComplete` ngay ở `AddSubscriber`.

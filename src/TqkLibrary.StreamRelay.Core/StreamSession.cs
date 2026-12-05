@@ -17,8 +17,9 @@ namespace TqkLibrary.StreamRelay
     /// <remarks>
     /// Threading model:
     /// <list type="bullet">
-    /// <item>Exactly one demux loop (started by <see cref="RunDemuxLoopAsync"/>) is the only writer to the
-    /// GOP buffer and to every subscriber channel.</item>
+    /// <item>Exactly one demux loop (started by <see cref="RunDemuxLoopAsync"/>) publishes packets. Every
+    /// write to the GOP buffer and to subscriber channels (including the immediate prime done by
+    /// <see cref="AddSubscriber"/>) is serialized by an internal write lock.</item>
     /// <item><see cref="AddSubscriber"/>/<see cref="RemoveSubscriber"/> mutate the subscriber set under a
     /// short lock; the demux loop snapshots the set per publish.</item>
     /// <item>Each subscriber is drained by exactly one external send loop (one per connection), most simply
@@ -33,6 +34,11 @@ namespace TqkLibrary.StreamRelay
         readonly RelaySessionOptions _options;
         readonly GopBuffer _gop = new GopBuffer();
         readonly object _subLock = new object();
+        // Serializes every write to the GOP buffer and to subscriber channels (Publish fan-out vs the
+        // immediate prime in AddSubscriber), plus the Primed/NeedsResync/ResyncCount bookkeeping. Without
+        // it a packet already captured in a prime snapshot could also be enqueued live, or two primes could
+        // interleave. Lock order: _writeLock -> _subLock (never the reverse).
+        readonly object _writeLock = new object();
         readonly Dictionary<Guid, Subscriber> _subscribers = new Dictionary<Guid, Subscriber>();
         readonly CancellationTokenSource _cts = new CancellationTokenSource();
 
@@ -116,8 +122,11 @@ namespace TqkLibrary.StreamRelay
         public void SetInit(MediaInit init)
         {
             if (init == null) throw new ArgumentNullException(nameof(init));
-            _init = init;
-            _gop.SetInit(init);
+            lock (_writeLock)
+            {
+                _init = init;
+                _gop.SetInit(init);
+            }
             Touch();
         }
 
@@ -129,6 +138,12 @@ namespace TqkLibrary.StreamRelay
         {
             if (packet == null) throw new ArgumentNullException(nameof(packet));
 
+            lock (_writeLock)
+                PublishLocked(packet);
+        }
+
+        void PublishLocked(RelayPacket packet)
+        {
             // Retain in the GOP buffer first so a resync triggered below sees this keyframe.
             _gop.Append(packet);
 
@@ -243,8 +258,10 @@ namespace TqkLibrary.StreamRelay
         {
             var channel = Channel.CreateBounded<SubscriberMessage>(new BoundedChannelOptions(_options.SubscriberChannelCapacity)
             {
-                SingleReader = true,
-                SingleWriter = true,
+                // Not single-reader: the send loop and FlushChannel (demux thread / RemoveSubscriber / dispose)
+                // both read. Writes are serialized by _writeLock, but completion comes from other threads too.
+                SingleReader = false,
+                SingleWriter = false,
                 FullMode = BoundedChannelFullMode.Wait, // we never block-write; TryWrite + manual resync instead
             });
 
@@ -260,10 +277,14 @@ namespace TqkLibrary.StreamRelay
             Touch();
 
             // Prime immediately if a GOP already exists, so a mid-stream joiner doesn't wait a whole GOP.
-            if (TryPrime(sub))
+            // Under _writeLock so it cannot interleave with Publish (which may already have primed it).
+            lock (_writeLock)
             {
-                sub.Primed = true;
-                sub.NeedsResync = false;
+                if (!sub.Primed && !sub.IsFaulted && TryPrime(sub))
+                {
+                    sub.Primed = true;
+                    sub.NeedsResync = false;
+                }
             }
 
             if (_ended)
@@ -386,7 +407,8 @@ namespace TqkLibrary.StreamRelay
                 FlushChannel(subs[i]);
             }
 
-            _gop.Dispose();
+            lock (_writeLock)
+                _gop.Dispose();
             _cts.Dispose();
             await Task.CompletedTask.ConfigureAwait(false);
         }

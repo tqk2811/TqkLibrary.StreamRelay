@@ -188,5 +188,54 @@ namespace TqkLibrary.StreamRelay.Test
             Assert.True(session.IsEnded);
             Assert.True(sink.Completed);
         }
+
+        [Fact]
+        public async Task AddSubscriber_RacingPublish_NeverDuplicatesOrReordersPackets()
+        {
+            // Regression: AddSubscriber primed outside any lock while the demux thread published, so a packet
+            // already in the prime snapshot could also be enqueued live (duplicate), or two primes interleaved.
+            MediaInit init = TestPacketFactory.VideoInit();
+            for (int iteration = 0; iteration < 300; iteration++)
+            {
+                await using var session = new StreamSession(Guid.NewGuid(), new RelaySessionOptions { SubscriberChannelCapacity = 100000 });
+                session.SetInit(init);
+                session.Publish(TestPacketFactory.Packet(0, true, 0));
+
+                using var start = new ManualResetEventSlim(false);
+                Task producer = Task.Run(() =>
+                {
+                    start.Wait();
+                    for (long pts = 1; pts <= 200; pts++)
+                    {
+                        var p = TestPacketFactory.Packet(0, pts % 7 == 0, pts);
+                        session.Publish(p);
+                        p.Release();
+                    }
+                });
+
+                var subs = new StreamSession.Subscriber[4];
+                start.Set();
+                for (int i = 0; i < subs.Length; i++)
+                    subs[i] = session.AddSubscriber(Guid.NewGuid());
+                await producer;
+
+                foreach (StreamSession.Subscriber sub in subs)
+                {
+                    long last = -1;
+                    while (sub.Reader.TryRead(out SubscriberMessage message))
+                    {
+                        if (message.Kind == Enums.SubscriberMessageKind.Init)
+                        {
+                            last = -1;
+                            continue;
+                        }
+                        long pts = message.Packet!.Pts;
+                        message.Packet.Release();
+                        Assert.True(pts > last, $"iteration {iteration}: pts {pts} after {last}");
+                        last = pts;
+                    }
+                }
+            }
+        }
     }
 }
