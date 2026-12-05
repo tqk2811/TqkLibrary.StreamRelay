@@ -23,11 +23,11 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: mỗi lần spawn lỗi mất vĩnh viễn một slot; vài lần lỗi tạm thời là ingest bị 503 mãi tới khi restart host. Sửa: bọc `TakeWarmOrSpawn` trong try/catch, `Interlocked.Decrement` rồi ném lại.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] Sweep idle đua với ingest/viewer mới: dùng session đã dispose
+### [Vừa] Sweep idle đua với viewer mới: dùng session đã dispose
 
-- **Vấn đề**: `SweepIdleAsync` kiểm `HasActiveIngest` + `SubscriberCount` rồi mới `TryRemove`, không giữ khoá xuyên suốt. Giữa hai bước, `AcquireIngest` có thể trả đúng session đó (và thêm cờ ingest, rồi sweep `Remove` mất cờ), hoặc viewer `TryGet` được nó; sau đó session bị dispose. Truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` ngay trong handler.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamRegistry.cs:39-45`, `:86-98`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:67`, `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:76`, `:157`.
-- **Vì sao**: thiết bị kết nối lại đúng lúc sweep chạy thì ingest chết với exception, hoặc đẩy vào session đã bị gỡ khỏi registry (viewer không tìm thấy). Sửa: thực hiện kiểm idle + remove dưới `_ingestLock` (`AcquireIngest` đã tự thay session đã kết thúc/dispose bằng session mới, nhưng sweep vẫn có thể dispose session ngay sau khi `AcquireIngest` trả về).
+- **Vấn đề**: phần ingest đã sửa (2026-12-06: kiểm idle + `TryRemove` nay chạy dưới `_ingestLock`, `AcquireIngest` không còn nhận phải session sắp bị sweep, lease mới không bị xoá nhầm). Còn phía viewer: `TryGet` không đi qua `_ingestLock`, nên viewer có thể lấy được session ngay trước khi sweep `TryRemove` + dispose nó; truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` trong handler.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamRegistry.cs:97-101`, `:108-139`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:76`, `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:158`.
+- **Vì sao**: viewer vào đúng lúc sweep chạy thì handler chết với exception hoặc gắn vào session đã bị gỡ. Sửa: viewer attach (TryGet + AddSubscriber) dưới cùng khoá với sweep, hoặc sweep kiểm lại `SubscriberCount` sau khi gỡ và trả session lại map.
 - **Ngày ghi**: 2026-11-30
 
 ### [Vừa] GOP buffer không có trần
@@ -85,3 +85,10 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vị trí**: `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:105`.
 - **Vì sao**: luồng ingest dừng mà log không có dấu vết nguyên nhân.
 - **Ngày ghi**: 2026-11-30
+
+### [Thấp] `Subscriber.ResyncCount` không bao giờ reset
+
+- **Vấn đề**: mỗi lần viewer bị đầy hàng đợi thì `++sub.ResyncCount`, nhưng không có chỗ nào đặt lại về 0 (kể cả sau một thời gian dài theo kịp live). Viewer resync lẻ tẻ trong nhiều giờ cuối cùng vượt `MaxResyncBeforeDrop` và bị drop như client chậm.
+- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamSession.Subscriber.cs:45`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:291`.
+- **Vì sao**: ngưỡng drop nên phản ánh client chậm kéo dài, không phải tổng số lần trượt trong cả đời kết nối. Sửa: đếm theo cửa sổ thời gian (vd reset khi đã theo kịp liên tục N GOP/giây) hoặc giảm dần.
+- **Ngày ghi**: 2026-12-06
