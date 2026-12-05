@@ -23,13 +23,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: mỗi lần rò là một process worker + một slot của giới hạn số worker, lâu dần ingest mới bị 503.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] Warm pool có thể spawn vượt `WarmPoolSize`/`MaxWorkers`
-
-- **Vấn đề**: `RefillWarmPool` được gọi 2 lần mỗi `Acquire` và mỗi lần worker dispose, mỗi lần queue một vòng lặp riêng; điều kiện `_warmCount < _warmPoolSize` và `active + warm >= max` là check-then-act không nguyên tử.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/DemuxWorkerSupervisor.cs:126-151`.
-- **Vì sao**: nhiều vòng chạy song song cùng thấy còn chỗ và cùng spawn, số process thực tế vượt cấu hình. Sửa: chỉ cho một vòng refill chạy (cờ `Interlocked`) hoặc giữ chỗ bằng `Interlocked.Increment` trước khi spawn.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] `MapRelayView` ghi trong doc là trả 404 nhưng thực tế upgrade rồi đóng socket
 
 - **Vấn đề**: endpoint gọi `AcceptWebSocketAsync` trước, rồi mới `HandleViewAsync` tra registry; không có stream thì đóng socket với "no such stream", không phải HTTP 404 như doc comment.

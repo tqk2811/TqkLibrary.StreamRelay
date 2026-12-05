@@ -27,6 +27,7 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
         int _activeCount;     // workers handed out (in use)
         int _warmCount;       // workers idle in the pool
         int _disposed;
+        int _refilling;       // 1 while a refill loop runs; only one may run so the pool cannot overshoot
 
         public DemuxWorkerSupervisor(string workerPath, int maxWorkers, int warmPoolSize)
         {
@@ -142,26 +143,61 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             if (_warmPoolSize <= 0 || Volatile.Read(ref _disposed) != 0)
                 return;
 
+            // Only one refill loop at a time: concurrent loops would all pass the size/cap checks and spawn
+            // past WarmPoolSize / MaxWorkers.
+            if (Interlocked.CompareExchange(ref _refilling, 1, 0) != 0)
+                return;
+
             // Top up asynchronously to avoid blocking the acquiring caller.
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                while (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _warmCount) < _warmPoolSize)
+                bool spawnFailed = false;
+                try
                 {
-                    // Respect the cap across warm + active workers.
-                    if (_maxWorkers > 0 && Volatile.Read(ref _activeCount) + Volatile.Read(ref _warmCount) >= _maxWorkers)
-                        break;
-                    try
+                    while (NeedsRefill())
                     {
-                        WorkerHandle warm = Spawn();
+                        WorkerHandle warm;
+                        try
+                        {
+                            warm = Spawn();
+                        }
+                        catch
+                        {
+                            spawnFailed = true;
+                            break;
+                        }
                         _warm.Enqueue(warm);
                         Interlocked.Increment(ref _warmCount);
-                    }
-                    catch
-                    {
-                        break;
+                        if (Volatile.Read(ref _disposed) != 0)
+                            DrainWarmPool(); // Dispose ran while spawning: do not leave this worker behind
                     }
                 }
+                finally
+                {
+                    Volatile.Write(ref _refilling, 0);
+                }
+                // A request that arrived while this loop was finishing was skipped; re-check once.
+                if (!spawnFailed && NeedsRefill())
+                    RefillWarmPool();
             });
+        }
+
+        bool NeedsRefill()
+        {
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _warmCount) >= _warmPoolSize)
+                return false;
+            // Respect the cap across warm + active workers.
+            return _maxWorkers <= 0 || Volatile.Read(ref _activeCount) + Volatile.Read(ref _warmCount) < _maxWorkers;
+        }
+
+        void DrainWarmPool()
+        {
+            while (_warm.TryDequeue(out WorkerHandle? warm))
+            {
+                Interlocked.Decrement(ref _warmCount);
+                warm.OnDisposed = null;
+                warm.Dispose();
+            }
         }
 
         public void Dispose()
@@ -169,12 +205,7 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
-            while (_warm.TryDequeue(out WorkerHandle? warm))
-            {
-                Interlocked.Decrement(ref _warmCount);
-                warm.OnDisposed = null;
-                warm.Dispose();
-            }
+            DrainWarmPool();
 
             // Closing the job object handle kills any still-assigned workers (Windows).
             if (OperatingSystem.IsWindows())
