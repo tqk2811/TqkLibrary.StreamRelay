@@ -139,7 +139,9 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                 return;
             // Bounded: a hung worker (stdin pipe full) must not block the caller (the ingest pump's finally)
             // forever, or the demuxer is never disposed and the worker slot never released.
-            using var cts = new CancellationTokenSource(CompleteInputTimeout);
+            // The token must outlive the Wait deadline: if it fired first, the cancelled write would make Wait throw
+            // and the catch below would skip the kill, so a hung worker would survive past the timeout.
+            using var cts = new CancellationTokenSource(CompleteInputTimeout + CompleteInputTimeout);
             Task send = SendCommandAsync(CmdSignalEof, ReadOnlyMemory<byte>.Empty, cts.Token);
             bool completed;
             try
