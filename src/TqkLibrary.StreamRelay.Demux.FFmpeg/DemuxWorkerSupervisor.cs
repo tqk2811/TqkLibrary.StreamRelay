@@ -121,6 +121,10 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             var process = new SysProcess { StartInfo = psi, EnableRaisingEvents = true };
             if (!process.Start())
                 throw new InvalidOperationException("Failed to start the demux worker process.");
+            // stderr is redirected (keeps FFmpeg's log off the host console) and must be drained: a full
+            // pipe would block the worker on its next log write and stall the stream.
+            process.ErrorDataReceived += static (_, _) => { };
+            process.BeginErrorReadLine();
 
             if (_job != null && OperatingSystem.IsWindows())
             {

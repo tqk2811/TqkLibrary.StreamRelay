@@ -16,13 +16,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: luồng intra-refresh / GOP vô hạn, hoặc client cố ý không gửi keyframe, làm bộ nhớ mỗi session tăng không giới hạn (DoS). Sửa: giới hạn byte/packet, vượt thì bỏ GOP và đợi keyframe.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] stderr của worker được redirect nhưng không ai đọc
-
-- **Vấn đề**: cả `DemuxWorkerSupervisor` lẫn `OutOfProcessFFmpegDemuxer.SpawnStandalone` đặt `RedirectStandardError = true` nhưng không có `BeginErrorReadLine`/đọc `StandardError` ở đâu. Worker native không gọi `av_log_set_callback`/`av_log_set_level`, nên log mặc định của FFmpeg (cảnh báo khi input hỏng) ghi ra stderr.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/DemuxWorkerSupervisor.cs:105`, `src/TqkLibrary.StreamRelay.Demux.FFmpeg/OutOfProcessFFmpegDemuxer.cs:68`, `src/TqkLibrary.StreamRelay.Demux.FFmpeg.Native/Worker.cpp`.
-- **Vì sao**: pipe stderr đầy (vài KB) thì worker block khi ghi log, luồng ngừng mà process vẫn sống. Nên drain stderr (vào `ILogger`) hoặc không redirect.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] `CompleteInput` của demuxer out-of-process là sync-over-async không timeout
 
 - **Vấn đề**: `SendCommandAsync(CmdSignalEof, ..., CancellationToken.None).GetAwaiter().GetResult()` chặn thread, chờ `_writeLock` và ghi pipe stdin không giới hạn.
