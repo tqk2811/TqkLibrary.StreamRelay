@@ -9,13 +9,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: luồng intra-refresh / GOP vô hạn, hoặc client cố ý không gửi keyframe, làm bộ nhớ mỗi session tăng không giới hạn (DoS). Sửa: giới hạn byte/packet, vượt thì bỏ GOP và đợi keyframe.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] `MapRelayView` ghi trong doc là trả 404 nhưng thực tế upgrade rồi đóng socket
-
-- **Vấn đề**: endpoint gọi `AcceptWebSocketAsync` trước, rồi mới `HandleViewAsync` tra registry; không có stream thì đóng socket với "no such stream", không phải HTTP 404 như doc comment.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.AspNetCore/Extensions/StreamRelayEndpointRouteBuilderExtensions.cs:51`, `:68-73`.
-- **Vì sao**: client dựa vào mã HTTP để phân biệt "chưa có stream" không nhận được 404. Sửa: `TryGet` trước khi accept, trả 404.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] Lỗi của pump ingest bị nuốt không log
 
 - **Vấn đề**: `try { await pump; } catch { }` bỏ qua mọi ngoại lệ từ `PumpIngestBytesAsync` (vd `demuxer.WriteAsync` ném).

@@ -77,6 +77,14 @@ namespace TqkLibrary.StreamRelay.AspNetCore.Extensions
 
                 RelayConnectionHandler handler = context.RequestServices.GetRequiredService<RelayConnectionHandler>();
 
+                // Look the stream up before upgrading so an unknown id is a real HTTP 404. HandleViewAsync
+                // re-checks, covering a stream that ends between this check and the upgrade.
+                if (!context.RequestServices.GetRequiredService<StreamRegistry>().TryGet(streamId, out _))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
                 using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
                 bool handled = await handler.HandleViewAsync(streamId, socket, context.RequestAborted).ConfigureAwait(false);
                 if (!handled && socket.State == WebSocketState.Open)
