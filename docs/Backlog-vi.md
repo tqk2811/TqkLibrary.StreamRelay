@@ -9,13 +9,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vì sao**: hai vòng demux cùng `Publish` vào một session trộn hai luồng video và làm trầm trọng race ở mục trên; endpoint ingest không có xác thực mặc định nên ai biết GUID cũng chen được luồng. Reconnect thì viewer xem không được cho tới khi sweep idle xoá session.
 - **Ngày ghi**: 2026-11-30
 
-### [Cao] GOP dài hơn `SubscriberChannelCapacity` thì viewer không bao giờ được prime
-
-- **Vấn đề**: `TryPrime` phải ghi init + toàn bộ GOP hiện tại vào channel trong một lượt; GOP có nhiều packet hơn sức chứa (mặc định 256) thì luôn trả false, viewer chờ keyframe sau rồi lại fail, mãi mãi không nhận live. Lần fail còn để lại init + một phần GOP trong channel (không flush), viewer nhận một đoạn GOP cụt. Lần fail này cũng không tính vào `ResyncCount` nên viewer treo vô hạn.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:194-221`, `src/TqkLibrary.StreamRelay.Core/Models/RelaySessionOptions.cs:15`.
-- **Vì sao**: encoder phổ biến (x264 mặc định keyint 250 ở 25fps, cộng packet audio) cho GOP ~400 packet > 256, nên dùng bình thường viewer chỉ thấy màn hình đen. Sửa: cho phép prime vượt capacity (ghi GOP vào hàng đợi không giới hạn riêng, hoặc capacity động = max(cấu hình, cỡ GOP + dư)), và flush khi prime dở.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] `OpenTimeout` không có hiệu lực ở cả hai demuxer
 
 - **Vấn đề**: in-process: `Demux_Open` chạy trong `Task.Run` và chặn trên `ByteFifo::Read` (chờ byte/EOF); token chỉ được kiểm trước khi gọi native nên hết giờ không cắt được. Out-of-process: `ReadExactAsync` nuốt `OperationCanceledException` và trả false, `OpenAsync` trả về bình thường với `Init == null`, handler vẫn chạy tiếp demux loop như chưa có gì; nếu huỷ rơi giữa một frame thì các byte đã đọc bị mất, luồng frame từ worker lệch từ đó.

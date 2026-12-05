@@ -10,8 +10,10 @@ namespace TqkLibrary.StreamRelay.Models
     public sealed class RelaySessionOptions
     {
         /// <summary>
-        /// Bounded capacity of each subscriber's packet channel. When full the viewer is "slow": its queue
-        /// is flushed and it is resynced from the latest keyframe. Must be at least 1.
+        /// Backpressure capacity of each subscriber's packet queue for live packets. When full the viewer is
+        /// "slow": its queue is flushed and it is resynced from the latest keyframe. A (re)sync replays the
+        /// whole current GOP even if it is longer than this value; the limit then applies on top of that
+        /// replayed backlog. Must be at least 1.
         /// </summary>
         public int SubscriberChannelCapacity { get; init; } = 256;
 

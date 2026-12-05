@@ -29,11 +29,17 @@ namespace TqkLibrary.StreamRelay
             /// <summary>Unique id of this viewer (used to add/remove/count).</summary>
             public Guid Id { get; }
 
-            /// <summary>Bounded ordered queue of messages pending send.</summary>
+            /// <summary>Ordered queue of messages pending send (bounded logically by <see cref="QueueLimit"/>).</summary>
             internal Channel<SubscriberMessage> Channel { get; }
 
             /// <summary>True once the viewer has been primed (init + current GOP) and is following live.</summary>
             internal bool Primed;
+
+            /// <summary>
+            /// Max queued messages before a live packet counts as backpressure: the configured capacity plus the
+            /// backlog staged by the last prime (so a GOP longer than the capacity can still be replayed).
+            /// </summary>
+            internal int QueueLimit;
 
             /// <summary>Number of times this viewer fell behind and had to resync from a keyframe.</summary>
             internal int ResyncCount;

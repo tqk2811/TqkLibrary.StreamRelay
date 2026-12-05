@@ -237,5 +237,48 @@ namespace TqkLibrary.StreamRelay.Test
                 }
             }
         }
+        [Fact]
+        public async Task GopLongerThanCapacity_ViewerIsStillPrimed_AndFollowsLive()
+        {
+            // Regression: TryPrime had to fit init + the whole GOP into the bounded channel, so a GOP longer
+            // than SubscriberChannelCapacity never primed (and left a truncated GOP queued).
+            var options = new RelaySessionOptions { SubscriberChannelCapacity = 4, MaxResyncBeforeDrop = 1 };
+            await using var session = new StreamSession(Guid.NewGuid(), options);
+            session.SetInit(TestPacketFactory.VideoInit());
+
+            void Pub(long pts, bool key)
+            {
+                var p = TestPacketFactory.Packet(0, key, pts);
+                session.Publish(p);
+                p.Release();
+            }
+
+            Pub(0, true);
+            for (long pts = 1; pts < 10; pts++)
+                Pub(pts, false);
+
+            StreamSession.Subscriber joiner = session.AddSubscriber(Guid.NewGuid()); // prime at join time
+            static System.Collections.Generic.List<long> Drain(StreamSession.Subscriber sub, out int inits)
+            {
+                var list = new System.Collections.Generic.List<long>();
+                inits = 0;
+                while (sub.Reader.TryRead(out SubscriberMessage m))
+                {
+                    if (m.Kind == Enums.SubscriberMessageKind.Init) { inits++; continue; }
+                    list.Add(m.Packet!.Pts);
+                    m.Packet.Release();
+                }
+                return list;
+            }
+
+            Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i), Drain(joiner, out int joinerInits));
+            Assert.Equal(1, joinerInits);
+
+            // Live packets after the prime must still be accepted (up to capacity beyond the primed backlog).
+            Pub(10, false);
+            Pub(11, false);
+            Assert.Equal(new long[] { 10, 11 }, Drain(joiner, out _));
+            Assert.Equal(1, session.SubscriberCount); // not dropped as slow
+        }
     }
 }

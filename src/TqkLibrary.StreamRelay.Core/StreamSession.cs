@@ -184,12 +184,20 @@ namespace TqkLibrary.StreamRelay
         /// <summary>Enqueue one live packet to a primed subscriber; on backpressure, schedule a resync.</summary>
         void EnqueueLive(Subscriber sub, RelayPacket packet)
         {
-            RelayPacket retained = packet.AddRef();
-            if (sub.Channel.Writer.TryWrite(SubscriberMessage.ForPacket(retained)))
-                return;
+            // The channel itself is unbounded; the backpressure limit is enforced here so a prime may exceed
+            // the configured capacity (see TryPrime). Writes are serialized by _writeLock, so Count can only
+            // shrink (reader side) between this check and the write.
+            if (sub.Channel.Reader.Count < sub.QueueLimit)
+            {
+                RelayPacket retained = packet.AddRef();
+                if (sub.Channel.Writer.TryWrite(SubscriberMessage.ForPacket(retained)))
+                    return;
+                retained.Release(); // channel completed (viewer removed / session ended)
+                if (sub.IsFaulted)
+                    return;
+            }
 
-            // Channel full -> slow client. Drop everything queued and resync from the next keyframe.
-            retained.Release();
+            // Queue full -> slow client. Drop everything queued and resync from the next keyframe.
             FlushChannel(sub);
 
             if (_options.MaxResyncBeforeDrop > 0 && ++sub.ResyncCount > _options.MaxResyncBeforeDrop)
@@ -204,7 +212,10 @@ namespace TqkLibrary.StreamRelay
 
         /// <summary>
         /// Stage init + the current GOP for a subscriber so it (re)enters at a keyframe. Returns false if no
-        /// init/GOP exists yet, or if the channel cannot hold the whole GOP (caller retries on next keyframe).
+        /// init/GOP exists yet (caller retries on next keyframe) or the channel is already completed. The
+        /// whole GOP is always staged even when it is longer than
+        /// <see cref="RelaySessionOptions.SubscriberChannelCapacity"/>; the live backpressure limit is then
+        /// raised to capacity + the staged backlog so the viewer is not immediately treated as slow.
         /// </summary>
         bool TryPrime(Subscriber sub)
         {
@@ -226,12 +237,16 @@ namespace TqkLibrary.StreamRelay
                 // Each snapshot packet already carries a ref for us; hand that ref to the channel.
                 if (!sub.Channel.Writer.TryWrite(SubscriberMessage.ForPacket(snapshot.Packets[i])))
                 {
-                    // Channel too small to hold the whole GOP: release the remaining snapshot refs and bail.
+                    // Only possible if the channel was completed meanwhile: release the remaining snapshot
+                    // refs and flush the partial replay so no truncated GOP stays queued.
                     for (int j = i; j < snapshot.Packets.Count; j++)
                         snapshot.Packets[j].Release();
+                    FlushChannel(sub);
                     return false;
                 }
             }
+
+            sub.QueueLimit = _options.SubscriberChannelCapacity + snapshot.Packets.Count + 1;
             return true;
         }
 
@@ -256,17 +271,19 @@ namespace TqkLibrary.StreamRelay
         /// </summary>
         public Subscriber AddSubscriber(Guid subscriberId)
         {
-            var channel = Channel.CreateBounded<SubscriberMessage>(new BoundedChannelOptions(_options.SubscriberChannelCapacity)
+            // Unbounded on purpose: the capacity limit is enforced by EnqueueLive (sub.QueueLimit) so that a
+            // prime can stage a GOP longer than SubscriberChannelCapacity.
+            var channel = Channel.CreateUnbounded<SubscriberMessage>(new UnboundedChannelOptions
             {
                 // Not single-reader: the send loop and FlushChannel (demux thread / RemoveSubscriber / dispose)
                 // both read. Writes are serialized by _writeLock, but completion comes from other threads too.
                 SingleReader = false,
                 SingleWriter = false,
-                FullMode = BoundedChannelFullMode.Wait, // we never block-write; TryWrite + manual resync instead
             });
 
             var sub = new Subscriber(subscriberId, channel)
             {
+                QueueLimit = _options.SubscriberChannelCapacity,
                 NeedsResync = true, // prime on the next keyframe (or immediately if a GOP already exists)
             };
 
