@@ -22,6 +22,9 @@ namespace TqkLibrary.StreamRelay
         readonly Dictionary<Guid, IngestLease> _activeIngests = new Dictionary<Guid, IngestLease>();
         int _disposed;
 
+        /// <summary>Test seam: invoked by <see cref="SweepIdleAsync"/> right after a swept session left the map.</summary>
+        internal Action<Guid>? OnSweptSessionRemoved;
+
         public StreamRegistry(RelaySessionOptions? options = null)
         {
             _options = (options ?? new RelaySessionOptions()).Normalized();
@@ -97,12 +100,6 @@ namespace TqkLibrary.StreamRelay
             return _sessions.TryGetValue(streamId, out session!);
         }
 
-        bool HasActiveIngest(Guid streamId)
-        {
-            lock (_ingestLock)
-                return _activeIngests.ContainsKey(streamId);
-        }
-
         /// <summary>
         /// Remove and dispose sessions that are idle: no active ingest, no viewers, and last activity older
         /// than <see cref="RelaySessionOptions.IdleTimeout"/>. Returns the number removed. Call periodically
@@ -119,19 +116,24 @@ namespace TqkLibrary.StreamRelay
             foreach (KeyValuePair<Guid, StreamSession> kv in _sessions)
             {
                 StreamSession session = kv.Value;
-                bool idle = !HasActiveIngest(kv.Key)
-                            && session.SubscriberCount == 0
-                            && session.LastActivityTicks < cutoff;
-                if (!idle)
+                bool swept;
+                // Idle check, map removal and lease cleanup happen atomically w.r.t. AcquireIngest, so a lease
+                // just created for a fresh session of the same id is never removed by key.
+                lock (_ingestLock)
+                {
+                    // An active lease always points at the session currently mapped for its id, so "no lease
+                    // for this id" means there is no lease entry left to clean up either.
+                    bool idle = !_activeIngests.ContainsKey(kv.Key)
+                                && session.SubscriberCount == 0
+                                && session.LastActivityTicks < cutoff;
+                    swept = idle && _sessions.TryRemove(new KeyValuePair<Guid, StreamSession>(kv.Key, session));
+                }
+                if (!swept)
                     continue;
 
-                if (_sessions.TryRemove(new KeyValuePair<Guid, StreamSession>(kv.Key, session)))
-                {
-                    lock (_ingestLock)
-                        _activeIngests.Remove(kv.Key);
-                    await session.DisposeAsync().ConfigureAwait(false);
-                    removed++;
-                }
+                OnSweptSessionRemoved?.Invoke(kv.Key);
+                await session.DisposeAsync().ConfigureAwait(false);
+                removed++;
             }
             return removed;
         }

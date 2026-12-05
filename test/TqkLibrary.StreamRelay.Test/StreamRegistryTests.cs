@@ -155,6 +155,33 @@ namespace TqkLibrary.StreamRelay.Test
             Assert.Equal(1, registry.Count);
         }
 
+        [Fact]
+        public async Task SweepIdle_RacingAcquireIngest_DoesNotDropNewLease()
+        {
+            // Regression: the sweep removed the ended session, then deleted _activeIngests[id] by key, wiping
+            // the lease a concurrent AcquireIngest had just created for the fresh session of the same id.
+            var options = new RelaySessionOptions { IdleTimeout = TimeSpan.FromMilliseconds(50) };
+            await using var registry = new StreamRegistry(options);
+
+            Guid id = Guid.NewGuid();
+            registry.AcquireIngest(id).Dispose(); // ended session, idle once the timeout passes
+            await Task.Delay(120);
+
+            IngestLease? fresh = null;
+            registry.OnSweptSessionRemoved = key => fresh ??= registry.AcquireIngest(key);
+            Assert.Equal(1, await registry.SweepIdleAsync());
+            registry.OnSweptSessionRemoved = null;
+
+            Assert.NotNull(fresh);
+            IngestLease third = registry.AcquireIngest(id); // must still supersede the fresh lease
+            Assert.True(fresh!.Token.IsCancellationRequested);
+            Assert.True(fresh.IsSuperseded);
+
+            third.Dispose(); // active lease -> ends the session
+            Assert.True(third.Session.IsEnded);
+            fresh.Dispose();
+        }
+
         /// <summary>Disposable wrapper so synchronous tests can use a registry without async-using.</summary>
         sealed class RegistryScope : IDisposable
         {

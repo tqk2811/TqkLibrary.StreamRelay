@@ -11,4 +11,8 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TqkLibrary.StreamRelay.Test" />
+  </ItemGroup>
+
 </Project>
