@@ -111,7 +111,12 @@ namespace TqkLibrary.StreamRelay.AspNetCore
             finally
             {
                 try { connCts.Cancel(); } catch { /* ignore */ }
-                try { await pump.ConfigureAwait(false); } catch { /* ignore */ }
+                try { await pump.ConfigureAwait(false); }
+                catch (OperationCanceledException) { /* shutdown */ }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Ingest byte pump failed for stream {StreamId}", streamId);
+                }
                 await demuxer.DisposeAsync().ConfigureAwait(false);
                 lease.Dispose(); // ends the session only if this ingest was not superseded
                 await CloseQuietlyAsync(socket).ConfigureAwait(false);
