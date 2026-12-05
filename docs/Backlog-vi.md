@@ -2,13 +2,6 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
-### [Vừa] `OpenTimeout` không có hiệu lực ở cả hai demuxer
-
-- **Vấn đề**: in-process: `Demux_Open` chạy trong `Task.Run` và chặn trên `ByteFifo::Read` (chờ byte/EOF); token chỉ được kiểm trước khi gọi native nên hết giờ không cắt được. Out-of-process: `ReadExactAsync` nuốt `OperationCanceledException` và trả false, `OpenAsync` trả về bình thường với `Init == null`, handler vẫn chạy tiếp demux loop như chưa có gì; nếu huỷ rơi giữa một frame thì các byte đã đọc bị mất, luồng frame từ worker lệch từ đó.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/InProcessFFmpegDemuxer.cs:39-51`, `src/TqkLibrary.StreamRelay.Demux.FFmpeg/OutOfProcessFFmpegDemuxer.cs:94-108`, `:216-221`, `src/TqkLibrary.StreamRelay.AspNetCore/RelayConnectionHandler.cs:84-88`.
-- **Vì sao**: client mở ingest rồi gửi nhỏ giọt/không gửi giữ được demuxer (và slot worker) vô hạn, là kênh DoS; timeout không kết thúc ingest. Sửa: khi `openCts` hết giờ thì `CompleteInput`/kill worker và ném `TimeoutException`; không nuốt huỷ giữa frame (đánh dấu stream hỏng).
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Sweep idle đua với viewer mới: dùng session đã dispose
 
 - **Vấn đề**: phần ingest đã sửa (2026-12-06: kiểm idle + `TryRemove` nay chạy dưới `_ingestLock`, `AcquireIngest` không còn nhận phải session sắp bị sweep, lease mới không bị xoá nhầm). Còn phía viewer: `TryGet` không đi qua `_ingestLock`, nên viewer có thể lấy được session ngay trước khi sweep `TryRemove` + dispose nó; truy cập `session.SessionToken` trên `CancellationTokenSource` đã dispose ném `ObjectDisposedException` trong handler.
@@ -56,13 +49,6 @@ Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 - **Vấn đề**: endpoint gọi `AcceptWebSocketAsync` trước, rồi mới `HandleViewAsync` tra registry; không có stream thì đóng socket với "no such stream", không phải HTTP 404 như doc comment.
 - **Vị trí**: `src/TqkLibrary.StreamRelay.AspNetCore/Extensions/StreamRelayEndpointRouteBuilderExtensions.cs:51`, `:68-73`.
 - **Vì sao**: client dựa vào mã HTTP để phân biệt "chưa có stream" không nhận được 404. Sửa: `TryGet` trước khi accept, trả 404.
-- **Ngày ghi**: 2026-11-30
-
-### [Thấp] Frame từ worker không kiểm độ dài
-
-- **Vấn đề**: `len` trong header frame và `size` trong payload packet đọc thẳng từ worker, không kiểm âm/quá lớn/vượt payload.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Demux.FFmpeg/OutOfProcessFFmpegDemuxer.cs:201-202`, `:165-170`.
-- **Vì sao**: worker crash giữa chừng hoặc lệch frame thì `new byte[len]` có thể cấp phát rất lớn (OOM) hoặc ném `ArgumentOutOfRangeException` không mong đợi thay vì kết thúc luồng gọn gàng.
 - **Ngày ghi**: 2026-11-30
 
 ### [Thấp] Lỗi của pump ingest bị nuốt không log

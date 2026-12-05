@@ -41,7 +41,14 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int err = NativeWrapper.Demux_Open(_handle);
+                int err;
+                // Demux_Open blocks until enough bytes (or EOF) arrive; on timeout/cancel signal EOF so it
+                // returns, then report the cancellation instead of a generic open failure.
+                using (cancellationToken.Register(static state => ((InProcessFFmpegDemuxer)state!).SignalEofIfAlive(), this))
+                {
+                    err = NativeWrapper.Demux_Open(_handle);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
                 if (err < 0)
                     throw new InvalidOperationException($"Demux_Open failed (averror {err}).");
 
@@ -66,7 +73,9 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             return ValueTask.CompletedTask;
         }
 
-        public void CompleteInput()
+        public void CompleteInput() => SignalEofIfAlive();
+
+        void SignalEofIfAlive()
         {
             if (Volatile.Read(ref _disposed) == 0)
                 NativeWrapper.Demux_SignalEof(_handle);

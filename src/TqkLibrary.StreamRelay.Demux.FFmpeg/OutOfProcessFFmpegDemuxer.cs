@@ -31,6 +31,10 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
         const byte TypePacket = 2;
         const byte TypeEof = 3;
         const byte TypeError = 4;
+        // Upper bound for one worker frame; anything larger means the stream from the worker is corrupt.
+        const int MaxFrameLength = 64 * 1024 * 1024;
+        // [i32 streamIndex][u8 keyframe][i64 pts][i64 dts][i32 duration][i32 size]
+        const int PacketHeaderLength = 4 + 1 + 8 + 8 + 4 + 4;
 
         readonly WorkerHandle _worker;
         readonly Stream _toWorker;
@@ -40,6 +44,9 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
         MediaInit? _init;
         int _disposed;
         bool _openSent;
+        // Set once the worker->host byte stream can no longer be trusted (a read was cancelled or failed
+        // mid-way, or a frame header was invalid); every later read reports end of stream.
+        volatile bool _broken;
 
         /// <summary>Drive a worker supplied by the supervisor (preferred path).</summary>
         public OutOfProcessFFmpegDemuxer(WorkerHandle worker)
@@ -95,7 +102,12 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             {
                 (byte type, byte[] payload)? frame = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
                 if (frame == null)
+                {
+                    // Timed out / cancelled: surface it so the caller ends the ingest instead of running on
+                    // with a null Init.
+                    cancellationToken.ThrowIfCancellationRequested();
                     return; // worker closed/crashed before init
+                }
                 (byte type, byte[] payload) = frame.Value;
                 if (type == TypeInit)
                 {
@@ -141,7 +153,10 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                         _init ??= WorkerInitSerializer.Deserialize(payload); // late init (rare); keep reading
                         continue;
                     case TypePacket:
-                        return ParsePacket(payload);
+                        RelayPacket? packet = ParsePacket(payload);
+                        if (packet == null)
+                            _broken = true; // malformed packet frame: stop trusting the stream
+                        return packet;
                     case TypeEof:
                     case TypeError:
                         return null;
@@ -152,9 +167,11 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             return null;
         }
 
-        static RelayPacket ParsePacket(byte[] payload)
+        static RelayPacket? ParsePacket(byte[] payload)
         {
             // [i32 streamIndex][u8 keyframe][i64 pts][i64 dts][i32 duration][i32 size][data]
+            if (payload.Length < PacketHeaderLength)
+                return null;
             ReadOnlySpan<byte> span = payload;
             int o = 0;
             int streamIndex = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(o, 4)); o += 4;
@@ -163,6 +180,8 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
             long dts = BinaryPrimitives.ReadInt64LittleEndian(span.Slice(o, 8)); o += 8;
             int duration = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(o, 4)); o += 4;
             int size = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(o, 4)); o += 4;
+            if (size < 0 || size > payload.Length - o)
+                return null;
 
             RefCountedBuffer buffer = RefCountedBuffer.Rent(size);
             if (size > 0)
@@ -193,12 +212,19 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
 
         async Task<(byte type, byte[] payload)?> ReadFrameAsync(CancellationToken cancellationToken)
         {
+            if (_broken)
+                return null;
             byte[] header = new byte[5];
             if (!await ReadExactAsync(header, cancellationToken).ConfigureAwait(false))
                 return null;
 
             byte type = header[0];
             int len = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(1, 4));
+            if (len < 0 || len > MaxFrameLength)
+            {
+                _broken = true; // desynchronised or crashed worker: do not allocate an arbitrary size
+                return null;
+            }
             byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
             if (len > 0 && !await ReadExactAsync(payload, cancellationToken).ConfigureAwait(false))
                 return null;
@@ -217,6 +243,8 @@ namespace TqkLibrary.StreamRelay.Demux.FFmpeg
                 }
                 catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
                 {
+                    // Bytes of a partially read frame are lost, so the frame boundary is gone for good.
+                    _broken = true;
                     return false;
                 }
                 if (read == 0)

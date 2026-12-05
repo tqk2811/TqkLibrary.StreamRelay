@@ -87,7 +87,15 @@ namespace TqkLibrary.StreamRelay.AspNetCore
                 using (var openCts = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     openCts.CancelAfter(_options.OpenTimeout);
-                    await demuxer.OpenAsync(openCts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        await demuxer.OpenAsync(openCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        _logger.LogWarning("Ingest for stream {StreamId} did not open within {OpenTimeout}; closing.", streamId, _options.OpenTimeout);
+                        throw;
+                    }
                 }
                 // The demux loop applies demuxer.Init itself, guarded by the lease generation.
                 await lease.RunDemuxLoopAsync(demuxer, token).ConfigureAwait(false);
