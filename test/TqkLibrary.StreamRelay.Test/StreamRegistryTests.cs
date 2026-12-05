@@ -182,6 +182,28 @@ namespace TqkLibrary.StreamRelay.Test
             fresh.Dispose();
         }
 
+        [Fact]
+        public void AcquireIngest_AfterSessionEndedWithoutRelease_MarksOldLeaseSuperseded()
+        {
+            // Regression: when the old lease's session had ended (demux finished, lease not yet disposed) the
+            // registry replaced the session; the old lease's token was cancelled but IsSuperseded stayed false.
+            using var scope = new RegistryScope(new RelaySessionOptions());
+            StreamRegistry registry = scope.Registry;
+
+            Guid id = Guid.NewGuid();
+            IngestLease first = registry.AcquireIngest(id);
+            first.Session.MarkEnded(); // e.g. the demux loop reached end of stream
+
+            using IngestLease second = registry.AcquireIngest(id);
+            Assert.NotSame(first.Session, second.Session);
+            Assert.True(first.Token.IsCancellationRequested);
+            Assert.True(first.IsSuperseded);
+            Assert.False(second.IsSuperseded);
+
+            first.Dispose();
+            Assert.False(second.Session.IsEnded);
+        }
+
         /// <summary>Disposable wrapper so synchronous tests can use a registry without async-using.</summary>
         sealed class RegistryScope : IDisposable
         {

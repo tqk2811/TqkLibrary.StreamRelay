@@ -75,7 +75,7 @@ namespace TqkLibrary.StreamRelay
                 }
             }
 
-            superseded?.Cancel(); // outside the lock: cancellation callbacks run synchronously
+            superseded?.Supersede(); // outside the lock: cancellation callbacks run synchronously
             if (endedSession != null)
                 _ = endedSession.DisposeAsync().AsTask();
             return lease;
