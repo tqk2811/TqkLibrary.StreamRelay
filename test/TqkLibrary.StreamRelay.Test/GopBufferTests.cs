@@ -142,5 +142,28 @@ namespace TqkLibrary.StreamRelay.Test
 
             vk.Release(); ak.Release();
         }
+            [Fact]
+        public void Append_DeltasBeforeFirstKeyframe_AreDropped()
+        {
+            // Regression: deltas arriving before any keyframe were retained, so a snapshot began mid-GOP.
+            using var gop = new GopBuffer();
+            gop.SetInit(TestPacketFactory.VideoInit());
+
+            RelayPacket d0 = TestPacketFactory.Packet(0, false, 0);
+            gop.Append(d0);
+            d0.Release();
+            Assert.True(RefCountAssert.IsFullyReleased(d0.Payload));
+
+            GopSnapshot? empty = gop.Snapshot();
+            Assert.Empty(empty!.Packets);
+
+            RelayPacket k1 = TestPacketFactory.Packet(0, true, 1);
+            gop.Append(k1);
+            k1.Release();
+            GopSnapshot? snap = gop.Snapshot();
+            Assert.Single(snap!.Packets);
+            Assert.True(snap.Packets[0].IsKeyframe);
+            snap.Release();
+        }
     }
 }

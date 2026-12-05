@@ -17,6 +17,9 @@ namespace TqkLibrary.StreamRelay
         MediaInit? _init;
         int _videoStreamIndex = -1;
         long _epoch;
+        // False until the current GOP starts with an anchoring keyframe; packets arriving before that
+        // (stream start, or right after Reset) are dropped so a snapshot never begins mid-GOP.
+        bool _hasKeyframe;
         bool _disposed;
 
         /// <summary>Current GOP generation; increments each time a keyframe evicts the previous GOP.</summary>
@@ -38,7 +41,7 @@ namespace TqkLibrary.StreamRelay
 
         /// <summary>
         /// Append a packet to the current GOP. Takes its own reference; the caller keeps ownership of the
-        /// reference it passed in. A video keyframe first evicts the previous GOP.
+        /// reference it passed in. A video keyframe first evicts the previous GOP; packets arriving before the first keyframe are dropped.
         /// </summary>
         public void Append(RelayPacket packet)
         {
@@ -54,6 +57,11 @@ namespace TqkLibrary.StreamRelay
                 {
                     ReleaseAllLocked();
                     _epoch++;
+                    _hasKeyframe = true;
+                }
+                else if (!_hasKeyframe)
+                {
+                    return; // no keyframe to decode against yet
                 }
 
                 _currentGop.Add(packet.AddRef());
@@ -89,6 +97,7 @@ namespace TqkLibrary.StreamRelay
                 ReleaseAllLocked();
                 _init = null;
                 _videoStreamIndex = -1;
+                _hasKeyframe = false;
                 _epoch++;
             }
         }

@@ -2,13 +2,6 @@
 
 Mục `[Cao]` xếp trước. Xem việc nặng: grep `^### \[Cao\]`.
 
-### [Vừa] Viewer được prime bằng GOP không bắt đầu bằng keyframe
-
-- **Vấn đề**: `GopBuffer.Append` thêm cả packet không phải keyframe khi GOP chưa có keyframe nào (đầu luồng, hoặc ngay sau khi ingest mới thay ingest cũ). `TryPrime` chỉ trả false khi chưa có init, nên viewer vào lúc đó (`AddSubscriber`) được đánh dấu `Primed` với init + toàn delta frame, rồi nhận live tiếp mà không chờ keyframe.
-- **Vị trí**: `src/TqkLibrary.StreamRelay.Core/GopBuffer.cs:43-59`, `src/TqkLibrary.StreamRelay.Core/StreamSession.cs:306-309`.
-- **Vì sao**: decoder phía viewer nhận delta không có keyframe tham chiếu, hiện hình hỏng/xanh cho tới keyframe kế. Sửa: `Append` bỏ packet khi GOP chưa có keyframe video, hoặc `TryPrime` trả false khi snapshot rỗng/không mở đầu bằng keyframe.
-- **Ngày ghi**: 2026-12-06
-
 ### [Vừa] `OpenTimeout` không có hiệu lực ở cả hai demuxer
 
 - **Vấn đề**: in-process: `Demux_Open` chạy trong `Task.Run` và chặn trên `ByteFifo::Read` (chờ byte/EOF); token chỉ được kiểm trước khi gọi native nên hết giờ không cắt được. Out-of-process: `ReadExactAsync` nuốt `OperationCanceledException` và trả false, `OpenAsync` trả về bình thường với `Init == null`, handler vẫn chạy tiếp demux loop như chưa có gì; nếu huỷ rơi giữa một frame thì các byte đã đọc bị mất, luồng frame từ worker lệch từ đó.

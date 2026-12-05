@@ -300,7 +300,7 @@ namespace TqkLibrary.StreamRelay
 
         /// <summary>
         /// Stage init + the current GOP for a subscriber so it (re)enters at a keyframe. Returns false if no
-        /// init/GOP exists yet (caller retries on next keyframe) or the channel is already completed. The
+        /// init or keyframe-anchored GOP exists yet (caller retries on next keyframe) or the channel is already completed. The
         /// whole GOP is always staged even when it is longer than
         /// <see cref="RelaySessionOptions.SubscriberChannelCapacity"/>; the live backpressure limit is then
         /// raised to capacity + the staged backlog so the viewer is not immediately treated as slow.
@@ -310,6 +310,13 @@ namespace TqkLibrary.StreamRelay
             GopSnapshot? snapshot = _gop.Snapshot();
             if (snapshot == null)
                 return false;
+            if (snapshot.Packets.Count == 0)
+            {
+                // Init known but no keyframe yet: priming now would let the following deltas go live
+                // without a reference frame. Wait for the keyframe instead.
+                snapshot.Release();
+                return false;
+            }
 
             // Drop any stale queued items first so the replay is clean.
             FlushChannel(sub);

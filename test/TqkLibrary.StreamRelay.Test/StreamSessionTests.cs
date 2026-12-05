@@ -300,5 +300,31 @@ namespace TqkLibrary.StreamRelay.Test
             Assert.Equal(0, viewer.Reader.Count);
             Assert.True(Fakes.RefCountAssert.IsFullyReleased(old.Payload)); // GOP + viewer refs released
         }
+            [Fact]
+        public async Task ViewerJoiningBeforeFirstKeyframe_IsNotPrimedWithDeltas()
+        {
+            // Regression: a viewer attached after init but before any keyframe was primed with init only and
+            // then received live deltas with no reference frame.
+            await using var session = new StreamSession(Guid.NewGuid());
+            session.SetInit(TestPacketFactory.VideoInit());
+            StreamSession.Subscriber viewer = session.AddSubscriber(Guid.NewGuid());
+
+            foreach (var p in new[] { TestPacketFactory.Packet(0, false, 0), TestPacketFactory.Packet(0, true, 1), TestPacketFactory.Packet(0, false, 2) })
+            {
+                session.Publish(p);
+                p.Release();
+            }
+
+            var pts = new System.Collections.Generic.List<long>();
+            int inits = 0;
+            while (viewer.Reader.TryRead(out SubscriberMessage m))
+            {
+                if (m.Kind == Enums.SubscriberMessageKind.Init) { inits++; continue; }
+                pts.Add(m.Packet!.Pts);
+                m.Packet.Release();
+            }
+            Assert.Equal(1, inits);
+            Assert.Equal(new long[] { 1, 2 }, pts);
+        }
     }
 }
